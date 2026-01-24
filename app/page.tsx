@@ -1,0 +1,764 @@
+'use client';
+
+import { useState, useEffect, useRef } from 'react';
+
+// 카테고리 설정
+const categories: Record<string, { emoji: string; label: string }> = {
+  korean: { emoji: '🍚', label: '한식' },
+  japanese: { emoji: '🍱', label: '일식' },
+  chinese: { emoji: '🥢', label: '중식' },
+  western: { emoji: '🍝', label: '양식' },
+  asian: { emoji: '🍜', label: '아시안' },
+  salad: { emoji: '🥗', label: '샐러드' },
+  dujjeonku: { emoji: '🧆', label: '두쫀쿠' },
+  fastfood: { emoji: '🍔', label: '패스트푸드' },
+  cafe: { emoji: '☕', label: '카페' },
+  other: { emoji: '🍽️', label: '기타' }
+};
+
+interface Comment {
+  id: string;
+  text: string;
+  createdAt: string;
+}
+
+interface Place {
+  id: string;
+  name: string;
+  category: string;
+  price: number | null;
+  menu: string;
+  address: string;
+  lat: number;
+  lng: number;
+  rating: number | null;
+  memo: string;
+  visited: boolean;
+  createdAt: string;
+  comments?: Comment[];
+}
+
+declare global {
+  interface Window {
+    kakao: any;
+  }
+}
+
+const formatPrice = (value: number | null) => {
+  if (!value) return '';
+  return String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+};
+
+export default function Home() {
+  const [places, setPlaces] = useState<Place[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [filter, setFilter] = useState('all');
+  const [search, setSearch] = useState('');
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [showPanel, setShowPanel] = useState(false);
+  const [editingPlace, setEditingPlace] = useState<Place | null>(null);
+  const [mapLoaded, setMapLoaded] = useState(false);
+  
+  const mapRef = useRef<any>(null);
+  const markersRef = useRef<any[]>([]);
+  const overlaysRef = useRef<any[]>([]);
+
+  const [form, setForm] = useState({
+    name: '', category: 'korean', price: '', menu: '',
+    address: '', lat: '', lng: '', rating: '', memo: ''
+  });
+  const [searchResults, setSearchResults] = useState<any[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [newComment, setNewComment] = useState('');
+  const [showList, setShowList] = useState(false);
+  const [isMobile, setIsMobile] = useState(false);
+  const [sortBy, setSortBy] = useState<'name' | 'rating' | 'price'>('name');
+
+  // 모바일 감지
+  useEffect(() => {
+    const checkMobile = () => setIsMobile(window.innerWidth < 768);
+    checkMobile();
+    window.addEventListener('resize', checkMobile);
+    return () => window.removeEventListener('resize', checkMobile);
+  }, []);
+
+  // 데이터 불러오기
+  useEffect(() => {
+    fetchPlaces();
+  }, []);
+
+  const fetchPlaces = async () => {
+    try {
+      const res = await fetch('/api/places');
+      const data = await res.json();
+      setPlaces(data);
+    } catch (err) {
+      console.error('Failed to fetch places:', err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // 카카오맵 로드
+  useEffect(() => {
+    const script = document.createElement('script');
+    script.src = `//dapi.kakao.com/v2/maps/sdk.js?appkey=${process.env.NEXT_PUBLIC_KAKAO_JS_KEY}&libraries=services&autoload=false`;
+    script.async = true;
+    
+    script.onload = () => {
+      window.kakao.maps.load(() => {
+        setMapLoaded(true);
+      });
+    };
+    
+    document.head.appendChild(script);
+    
+    return () => {
+      document.head.removeChild(script);
+    };
+  }, []);
+
+  // 지도 초기화
+  useEffect(() => {
+    if (!mapLoaded) return;
+    
+    const container = document.getElementById('map');
+    if (!container) return;
+    
+    const options = {
+      center: new window.kakao.maps.LatLng(37.5089, 127.0634), // 삼성역
+      level: 4
+    };
+    
+    mapRef.current = new window.kakao.maps.Map(container, options);
+    
+    // 줌 컨트롤
+    const zoomControl = new window.kakao.maps.ZoomControl();
+    mapRef.current.addControl(zoomControl, window.kakao.maps.ControlPosition.RIGHT);
+    
+  }, [mapLoaded]);
+
+  // 마커 업데이트
+  useEffect(() => {
+    if (!mapRef.current || !mapLoaded) return;
+
+    // 기존 마커 제거
+    markersRef.current.forEach(marker => marker.setMap(null));
+    overlaysRef.current.forEach(overlay => overlay.setMap(null));
+    markersRef.current = [];
+    overlaysRef.current = [];
+
+    // 새 마커 추가
+    places.forEach(place => {
+      const cat = categories[place.category] || categories.other;
+      const position = new window.kakao.maps.LatLng(place.lat, place.lng);
+
+      // 커스텀 오버레이
+      const content = document.createElement('div');
+      content.innerHTML = `
+        <div style="
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          cursor: pointer;
+        ">
+          <div class="marker-label" style="
+            background: #fff;
+            color: #333;
+            padding: 4px 10px;
+            border-radius: 20px;
+            font-size: 12px;
+            font-weight: 600;
+            white-space: nowrap;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.25);
+            margin-bottom: 4px;
+            font-family: system-ui, -apple-system, sans-serif;
+          ">${place.name}</div>
+          <div style="
+            width: 36px;
+            height: 36px;
+            background: #fff;
+            border-radius: 50% 50% 50% 0;
+            transform: rotate(-45deg);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            box-shadow: 0 3px 10px rgba(0,0,0,0.3);
+            border: 2px solid #fff;
+          ">
+            <span style="transform: rotate(45deg); font-size: 18px;">${cat.emoji}</span>
+          </div>
+        </div>
+      `;
+
+      content.onclick = (e) => {
+        e.stopPropagation();
+        setSelectedId(prev => prev === place.id ? null : place.id);
+        mapRef.current.panTo(position);
+      };
+
+      const overlay = new window.kakao.maps.CustomOverlay({
+        position: position,
+        content: content,
+        yAnchor: 1.3
+      });
+
+      overlay.setMap(mapRef.current);
+      overlaysRef.current.push(overlay);
+    });
+
+  }, [places, mapLoaded]);
+
+  // 필터링
+  const filteredPlaces = places.filter(place => {
+    if (search) {
+      const q = search.toLowerCase();
+      const nameMatch = place.name?.toLowerCase().includes(q);
+      const menuMatch = place.menu?.toLowerCase().includes(q);
+      if (!nameMatch && !menuMatch) return false;
+    }
+    if (filter !== 'all' && place.category !== filter) return false;
+    return true;
+  }).sort((a, b) => {
+    if (sortBy === 'rating') return (b.rating || 0) - (a.rating || 0);
+    if (sortBy === 'price') return (a.price || 99999) - (b.price || 99999);
+    return (a.name || '').localeCompare(b.name || '', 'ko');
+  });
+
+  // 통계
+  const stats = {
+    total: places.length
+  };
+
+  // 장소 선택
+  const selectPlace = (place: Place) => {
+    setSelectedId(place.id);
+    if (isMobile) setShowList(false);
+    if (mapRef.current) {
+      const position = new window.kakao.maps.LatLng(place.lat, place.lng);
+      mapRef.current.panTo(position);
+      mapRef.current.setLevel(3);
+    }
+  };
+
+  // 추가/수정 패널
+  const openAddPanel = () => {
+    setEditingPlace(null);
+    setForm({ name: '', category: 'korean', price: '', menu: '', address: '', lat: '', lng: '', rating: '', memo: '' });
+    setSearchResults([]);
+    setShowPanel(true);
+  };
+
+  const openEditPanel = (place: Place) => {
+    setEditingPlace(place);
+    setForm({
+      name: place.name || '',
+      category: place.category || 'korean',
+      price: place.price ? String(place.price) : '',
+      menu: place.menu || '',
+      address: place.address || '',
+      lat: String(place.lat),
+      lng: String(place.lng),
+      rating: place.rating ? String(place.rating) : '',
+      memo: place.memo || ''
+    });
+    setSearchResults([]);
+    setShowPanel(true);
+  };
+
+  // 카카오 장소 검색
+  const searchPlace = () => {
+    if (!form.name || !window.kakao) {
+      alert('음식점명을 입력해주세요');
+      return;
+    }
+    
+    setSearching(true);
+    const places = new window.kakao.maps.services.Places();
+    
+    // 삼성역 주변으로 검색
+    const options = {
+      location: new window.kakao.maps.LatLng(37.5089, 127.0634),
+      radius: 3000, // 3km 반경
+      sort: window.kakao.maps.services.SortBy.DISTANCE
+    };
+    
+    places.keywordSearch(form.name, (result: any, status: any) => {
+      setSearching(false);
+      if (status === window.kakao.maps.services.Status.OK) {
+        setSearchResults(result.slice(0, 5)); // 상위 5개만
+      } else {
+        setSearchResults([]);
+        alert('검색 결과가 없습니다');
+      }
+    }, options);
+  };
+
+  // 검색 결과 선택
+  const selectSearchResult = (place: any) => {
+    setForm(prev => ({
+      ...prev,
+      name: place.place_name,
+      address: place.road_address_name || place.address_name,
+      lat: place.y,
+      lng: place.x
+    }));
+    setSearchResults([]);
+    
+    // 지도에서 위치 표시
+    if (mapRef.current) {
+      const position = new window.kakao.maps.LatLng(place.y, place.x);
+      mapRef.current.panTo(position);
+      mapRef.current.setLevel(3);
+    }
+  };
+
+  // 저장
+  const savePlace = async () => {
+    if (!form.name.trim()) {
+      alert('음식점명을 입력해주세요.');
+      return;
+    }
+    if (!form.lat || !form.lng) {
+      alert('좌표를 입력해주세요.');
+      return;
+    }
+
+    const data = {
+      name: form.name.trim(),
+      category: form.category,
+      price: form.price ? parseInt(form.price.replace(/[^0-9]/g, '')) : null,
+      menu: form.menu.trim(),
+      address: form.address.trim(),
+      lat: parseFloat(form.lat),
+      lng: parseFloat(form.lng),
+      rating: form.rating ? parseInt(form.rating) : null,
+      memo: form.memo.trim()
+    };
+
+    try {
+      if (editingPlace) {
+        await fetch(`/api/places?id=${editingPlace.id}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(data)
+        });
+      } else {
+        await fetch('/api/places', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(data)
+        });
+      }
+      await fetchPlaces();
+      setShowPanel(false);
+    } catch (err) {
+      alert('저장 실패');
+    }
+  };
+
+  // 삭제
+  const deletePlace = async (id: string) => {
+    if (!confirm('삭제할까요?')) return;
+    try {
+      await fetch(`/api/places?id=${id}`, { method: 'DELETE' });
+      await fetchPlaces();
+      setSelectedId(null);
+    } catch (err) {
+      alert('삭제 실패');
+    }
+  };
+
+  // 댓글 추가
+  const addComment = async (place: Place) => {
+    if (!newComment.trim()) return;
+    const comment: Comment = {
+      id: `comment_${Date.now()}`,
+      text: newComment.trim(),
+      createdAt: new Date().toISOString()
+    };
+    const comments = [...(place.comments || []), comment];
+    try {
+      await fetch(`/api/places?id=${place.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ comments })
+      });
+      setNewComment('');
+      await fetchPlaces();
+    } catch (err) {
+      alert('댓글 추가 실패');
+    }
+  };
+
+  // 댓글 삭제
+  const deleteComment = async (place: Place, commentId: string) => {
+    const comments = (place.comments || []).filter(c => c.id !== commentId);
+    try {
+      await fetch(`/api/places?id=${place.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ comments })
+      });
+      await fetchPlaces();
+    } catch (err) {
+      alert('댓글 삭제 실패');
+    }
+  };
+
+  const selectedPlace = places.find(p => p.id === selectedId);
+
+  return (
+    <div style={{ display: 'flex', height: '100vh', fontFamily: 'system-ui, -apple-system, sans-serif', flexDirection: isMobile ? 'column' : 'row' }}>
+      {/* 모바일 헤더 */}
+      {isMobile && (
+        <div style={{ padding: '12px 16px', background: '#fff', borderBottom: '1px solid #e0e0e0', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <h1 style={{ fontSize: 16, fontWeight: 700, margin: 0 }}>🍚 15,000원 점심</h1>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button onClick={() => setShowList(!showList)} style={{ background: showList ? '#FF6B35' : '#f5f5f5', color: showList ? '#fff' : '#333', border: 'none', padding: '8px 12px', borderRadius: 6, fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>
+              {showList ? '지도' : `목록 ${stats.total}`}
+            </button>
+            <button onClick={openAddPanel} style={{ background: '#FF6B35', color: '#fff', border: 'none', padding: '8px 12px', borderRadius: 6, fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>
+              + 추가
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 사이드바 (PC) / 리스트 오버레이 (모바일) */}
+      <div style={{
+        width: isMobile ? '100%' : 360,
+        background: '#fff',
+        borderRight: isMobile ? 'none' : '1px solid #e0e0e0',
+        display: isMobile ? (showList ? 'flex' : 'none') : 'flex',
+        flexDirection: 'column',
+        position: isMobile ? 'absolute' : 'relative',
+        top: isMobile ? 53 : 0,
+        left: 0,
+        bottom: 0,
+        zIndex: isMobile ? 500 : 1
+      }}>
+        {/* 헤더 (PC만) */}
+        {!isMobile && (
+          <div style={{ padding: '20px', borderBottom: '1px solid #e0e0e0' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <h1 style={{ fontSize: 18, fontWeight: 700, margin: 0 }}>🍚 15,000원 점심</h1>
+              <button onClick={openAddPanel} style={{ background: '#FF6B35', color: '#fff', border: 'none', padding: '8px 16px', borderRadius: 8, fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>
+                + 추가
+              </button>
+            </div>
+            <div style={{ display: 'flex', gap: 16, marginTop: 12, fontSize: 13, color: '#666' }}>
+              <span>전체 <strong style={{ color: '#FF6B35' }}>{stats.total}</strong>개</span>
+            </div>
+          </div>
+        )}
+
+        {/* 필터 */}
+        <div style={{ padding: '12px 20px', borderBottom: '1px solid #e0e0e0' }}>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <button
+              onClick={() => setFilter('all')}
+              style={{
+                padding: '6px 12px', border: '1px solid', borderRadius: 20, fontSize: 12, cursor: 'pointer',
+                background: filter === 'all' ? '#FF6B35' : '#fff',
+                borderColor: filter === 'all' ? '#FF6B35' : '#e0e0e0',
+                color: filter === 'all' ? '#fff' : '#666',
+                fontWeight: filter === 'all' ? 600 : 500
+              }}
+            >
+              전체
+            </button>
+            {Object.entries(categories).map(([key, { emoji, label }]) => (
+              <button
+                key={key}
+                onClick={() => setFilter(key)}
+                style={{
+                  padding: '6px 12px', border: '1px solid', borderRadius: 20, fontSize: 12, cursor: 'pointer',
+                  background: filter === key ? '#FF6B35' : '#fff',
+                  borderColor: filter === key ? '#FF6B35' : '#e0e0e0',
+                  color: filter === key ? '#fff' : '#666',
+                  fontWeight: filter === key ? 600 : 500
+                }}
+              >
+                {emoji} {label}
+              </button>
+            ))}
+          </div>
+          <input
+            type="text"
+            placeholder="음식점, 메뉴 검색..."
+            value={search}
+            onChange={e => setSearch(e.target.value)}
+            style={{ width: '100%', marginTop: 10, padding: '10px 12px', border: '1px solid #e0e0e0', borderRadius: 6, fontSize: 13, outline: 'none', boxSizing: 'border-box' }}
+          />
+          <div style={{ display: 'flex', gap: 6, marginTop: 10 }}>
+            <span style={{ fontSize: 12, color: '#999', lineHeight: '28px' }}>정렬:</span>
+            {[
+              { key: 'name', label: '이름순' },
+              { key: 'rating', label: '⭐ 별점순' },
+              { key: 'price', label: '💰 가격순' }
+            ].map(({ key, label }) => (
+              <button
+                key={key}
+                onClick={() => setSortBy(key as 'name' | 'rating' | 'price')}
+                style={{
+                  padding: '4px 10px', border: '1px solid', borderRadius: 4, fontSize: 11, cursor: 'pointer',
+                  background: sortBy === key ? '#333' : '#fff',
+                  borderColor: sortBy === key ? '#333' : '#e0e0e0',
+                  color: sortBy === key ? '#fff' : '#666'
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* 목록 */}
+        <div style={{ flex: 1, overflowY: 'auto', padding: 8 }}>
+          {loading ? (
+            <div style={{ textAlign: 'center', padding: 40, color: '#999' }}>로딩 중...</div>
+          ) : filteredPlaces.length === 0 ? (
+            <div style={{ textAlign: 'center', padding: 40, color: '#999' }}>
+              {search ? '검색 결과가 없습니다' : '음식점을 추가해보세요!'}
+            </div>
+          ) : (
+            filteredPlaces.map(place => {
+              const cat = categories[place.category] || categories.other;
+              return (
+                <div
+                  key={place.id}
+                  onClick={() => selectPlace(place)}
+                  style={{
+                    padding: 14, marginBottom: 8, border: '1px solid', borderRadius: 10, cursor: 'pointer',
+                    borderColor: selectedId === place.id ? '#FF6B35' : '#e0e0e0',
+                    background: selectedId === place.id ? '#FFF5F0' : '#fff',
+                    position: 'relative'
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6, flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: 15, fontWeight: 600 }}>{place.name}</span>
+                    <span style={{ fontSize: 11, background: '#FF6B35', color: '#fff', padding: '2px 8px', borderRadius: 4 }}>
+                      {cat.emoji} {cat.label}
+                    </span>
+                    {place.price && place.price > 15000 && <span style={{ fontSize: 11, background: '#ff4444', color: '#fff', padding: '2px 6px', borderRadius: 4 }}>💸 15,000원 초과</span>}
+                  </div>
+                  <div style={{ display: 'flex', gap: 12, marginBottom: 4 }}>
+                    {place.price && <span style={{ fontSize: 13, color: '#FF6B35', fontWeight: 700 }}>{formatPrice(place.price)}원</span>}
+                    {place.rating && <span style={{ fontSize: 13, color: '#FFB800' }}>{'⭐'.repeat(place.rating)}</span>}
+                  </div>
+                  <div style={{ fontSize: 13, color: '#666' }}>{place.address || '-'}</div>
+                  {place.menu && <div style={{ fontSize: 13, color: '#444', marginTop: 6, paddingTop: 6, borderTop: '1px dashed #e0e0e0' }}>🍴 {place.menu}</div>}
+                  
+                  <div style={{ position: 'absolute', top: 10, right: 10, display: 'flex', gap: 4 }}>
+                    <button onClick={(e) => { e.stopPropagation(); openEditPanel(place); }} style={{ width: 26, height: 26, border: '1px solid #e0e0e0', background: '#fff', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>✎</button>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </div>
+
+      {/* 지도 */}
+      <div style={{ flex: 1, position: 'relative' }}>
+        <div id="map" style={{ width: '100%', height: '100%' }} />
+        
+        {/* 선택된 장소 팝업 */}
+        {selectedPlace && (
+          <div style={{
+            position: 'absolute', bottom: 20, left: 20, right: 20,
+            background: '#fff', borderRadius: 16, padding: 20,
+            boxShadow: '0 4px 20px rgba(0,0,0,0.15)', maxWidth: 400,
+            zIndex: 1000
+          }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'start', marginBottom: 12 }}>
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4, flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: 16, fontWeight: 600 }}>{selectedPlace.name}</span>
+                  <span style={{ fontSize: 11, background: '#FF6B35', color: '#fff', padding: '2px 8px', borderRadius: 4 }}>
+                    {categories[selectedPlace.category]?.emoji} {categories[selectedPlace.category]?.label}
+                  </span>
+                  {selectedPlace.price && selectedPlace.price > 15000 && <span style={{ fontSize: 11, background: '#ff4444', color: '#fff', padding: '2px 6px', borderRadius: 4 }}>💸 15,000원 초과</span>}
+                </div>
+                <div style={{ display: 'flex', gap: 12 }}>
+                  {selectedPlace.price && <span style={{ fontSize: 14, color: '#FF6B35', fontWeight: 700 }}>{formatPrice(selectedPlace.price)}원</span>}
+                  {selectedPlace.rating && <span style={{ fontSize: 14, color: '#FFB800' }}>{'⭐'.repeat(selectedPlace.rating)}</span>}
+                </div>
+              </div>
+              <button onClick={() => setSelectedId(null)} style={{ background: 'none', border: 'none', fontSize: 20, cursor: 'pointer', color: '#999' }}>×</button>
+            </div>
+            
+            <div style={{ fontSize: 13, color: '#666', marginBottom: 8 }}>📍 {selectedPlace.address}</div>
+            
+            {selectedPlace.menu && (
+              <div style={{ background: '#f9f9f9', padding: 10, borderRadius: 8, marginBottom: 8 }}>
+                <div style={{ fontSize: 12, color: '#999', marginBottom: 2 }}>대표 메뉴</div>
+                <div style={{ fontSize: 13, color: '#444' }}>{selectedPlace.menu}</div>
+              </div>
+            )}
+            
+            {selectedPlace.memo && (
+              <div style={{ fontSize: 13, color: '#666', fontStyle: 'italic', background: '#FFFBF0', padding: 8, borderRadius: 6, marginBottom: 12 }}>
+                💬 {selectedPlace.memo}
+              </div>
+            )}
+
+            {/* 댓글 섹션 */}
+            <div style={{ marginBottom: 12 }}>
+              <div style={{ fontSize: 12, color: '#999', marginBottom: 8 }}>댓글 {selectedPlace.comments?.length || 0}개</div>
+
+              {/* 댓글 목록 */}
+              {selectedPlace.comments && selectedPlace.comments.length > 0 && (
+                <div style={{ maxHeight: 120, overflowY: 'auto', marginBottom: 8 }}>
+                  {selectedPlace.comments.map(comment => (
+                    <div key={comment.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'start', padding: '8px 0', borderBottom: '1px solid #f0f0f0' }}>
+                      <div style={{ flex: 1 }}>
+                        <div style={{ fontSize: 13, color: '#333' }}>{comment.text}</div>
+                        <div style={{ fontSize: 11, color: '#999', marginTop: 2 }}>
+                          {new Date(comment.createdAt).toLocaleDateString('ko-KR')}
+                        </div>
+                      </div>
+                      <button
+                        onClick={() => deleteComment(selectedPlace, comment.id)}
+                        style={{ background: 'none', border: 'none', color: '#999', cursor: 'pointer', fontSize: 12, padding: '0 4px' }}
+                      >×</button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* 댓글 입력 */}
+              <div style={{ display: 'flex', gap: 6 }}>
+                <input
+                  type="text"
+                  value={newComment}
+                  onChange={e => setNewComment(e.target.value)}
+                  onKeyDown={e => e.key === 'Enter' && addComment(selectedPlace)}
+                  placeholder="댓글 입력..."
+                  style={{ flex: 1, padding: '8px 10px', border: '1px solid #e0e0e0', borderRadius: 6, fontSize: 12, outline: 'none' }}
+                />
+                <button
+                  onClick={() => addComment(selectedPlace)}
+                  style={{ padding: '8px 12px', background: '#FF6B35', color: '#fff', border: 'none', borderRadius: 6, fontSize: 12, cursor: 'pointer' }}
+                >등록</button>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button onClick={() => openEditPanel(selectedPlace)} style={{ flex: 1, padding: 10, background: '#FF6B35', color: '#fff', border: 'none', borderRadius: 8, fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>수정</button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* 추가/수정 패널 */}
+      {showPanel && (
+        <div style={{
+          position: 'fixed', top: 0, right: 0, width: isMobile ? '100%' : 400, height: '100%',
+          background: '#fff', boxShadow: '-4px 0 20px rgba(0,0,0,0.1)', zIndex: 1000,
+          display: 'flex', flexDirection: 'column'
+        }}>
+          <div style={{ padding: 20, borderBottom: '1px solid #e0e0e0', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <h2 style={{ margin: 0, fontSize: 16 }}>{editingPlace ? '✏️ 수정' : '🍚 추가'}</h2>
+            <button onClick={() => setShowPanel(false)} style={{ background: 'none', border: 'none', fontSize: 24, cursor: 'pointer' }}>×</button>
+          </div>
+          <div style={{ flex: 1, padding: 20, overflowY: 'auto' }}>
+            {/* 음식점 검색 */}
+            <div style={{ marginBottom: 20, padding: 16, background: '#FFF5F0', borderRadius: 12 }}>
+              <label style={{ display: 'block', fontSize: 13, marginBottom: 8, color: '#666', fontWeight: 600 }}>🔍 카카오에서 검색</label>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input 
+                  type="text" 
+                  value={form.name} 
+                  onChange={e => setForm({ ...form, name: e.target.value })}
+                  onKeyDown={e => e.key === 'Enter' && searchPlace()}
+                  placeholder="음식점 이름 입력 후 검색" 
+                  style={{ flex: 1, padding: '10px 12px', border: '1px solid #e0e0e0', borderRadius: 8, fontSize: 13, boxSizing: 'border-box' }} 
+                />
+                <button 
+                  onClick={searchPlace} 
+                  disabled={searching}
+                  style={{ padding: '10px 16px', background: '#FF6B35', color: '#fff', border: 'none', borderRadius: 8, fontSize: 13, cursor: 'pointer', whiteSpace: 'nowrap' }}
+                >
+                  {searching ? '검색중...' : '검색'}
+                </button>
+              </div>
+              
+              {/* 검색 결과 */}
+              {searchResults.length > 0 && (
+                <div style={{ marginTop: 12, background: '#fff', borderRadius: 8, border: '1px solid #e0e0e0', overflow: 'hidden' }}>
+                  {searchResults.map((place, idx) => (
+                    <div
+                      key={idx}
+                      onClick={() => selectSearchResult(place)}
+                      style={{
+                        padding: '12px',
+                        borderBottom: idx < searchResults.length - 1 ? '1px solid #f0f0f0' : 'none',
+                        cursor: 'pointer',
+                        transition: 'background 0.2s'
+                      }}
+                      onMouseEnter={e => (e.currentTarget.style.background = '#f9f9f9')}
+                      onMouseLeave={e => (e.currentTarget.style.background = '#fff')}
+                    >
+                      <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 4 }}>{place.place_name}</div>
+                      <div style={{ fontSize: 12, color: '#666' }}>{place.road_address_name || place.address_name}</div>
+                      {place.phone && <div style={{ fontSize: 12, color: '#999', marginTop: 2 }}>📞 {place.phone}</div>}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* 선택된 정보 표시 */}
+            {form.lat && form.lng && (
+              <div style={{ marginBottom: 16, padding: 12, background: '#E8F5E9', borderRadius: 8 }}>
+                <div style={{ fontSize: 13, fontWeight: 600, color: '#2E7D32', marginBottom: 4 }}>✓ 선택됨</div>
+                <div style={{ fontSize: 14, fontWeight: 600 }}>{form.name}</div>
+                <div style={{ fontSize: 12, color: '#666' }}>{form.address}</div>
+              </div>
+            )}
+
+            <div style={{ display: 'flex', gap: 12, marginBottom: 16 }}>
+              <div style={{ flex: 1 }}>
+                <label style={{ display: 'block', fontSize: 13, marginBottom: 6, color: '#666' }}>카테고리</label>
+                <select value={form.category} onChange={e => setForm({ ...form, category: e.target.value })} style={{ width: '100%', padding: '10px 12px', border: '1px solid #e0e0e0', borderRadius: 8, fontSize: 13 }}>
+                  {Object.entries(categories).map(([key, val]) => (
+                    <option key={key} value={key}>{val.emoji} {val.label}</option>
+                  ))}
+                </select>
+              </div>
+              <div style={{ flex: 1 }}>
+                <label style={{ display: 'block', fontSize: 13, marginBottom: 6, color: '#666' }}>가격 (원)</label>
+                <input type="text" value={form.price} onChange={e => setForm({ ...form, price: e.target.value })} placeholder="9,000" style={{ width: '100%', padding: '10px 12px', border: '1px solid #e0e0e0', borderRadius: 8, fontSize: 13, boxSizing: 'border-box' }} />
+              </div>
+            </div>
+            <div style={{ marginBottom: 16 }}>
+              <label style={{ display: 'block', fontSize: 13, marginBottom: 6, color: '#666' }}>대표 메뉴</label>
+              <input type="text" value={form.menu} onChange={e => setForm({ ...form, menu: e.target.value })} placeholder="된장찌개, 제육볶음" style={{ width: '100%', padding: '10px 12px', border: '1px solid #e0e0e0', borderRadius: 8, fontSize: 13, boxSizing: 'border-box' }} />
+            </div>
+            <div style={{ marginBottom: 16 }}>
+              <label style={{ display: 'block', fontSize: 13, marginBottom: 6, color: '#666' }}>평점</label>
+              <select value={form.rating} onChange={e => setForm({ ...form, rating: e.target.value })} style={{ width: '100%', padding: '10px 12px', border: '1px solid #e0e0e0', borderRadius: 8, fontSize: 13 }}>
+                <option value="">선택 안함</option>
+                <option value="5">⭐⭐⭐⭐⭐ 최고!</option>
+                <option value="4">⭐⭐⭐⭐ 맛있음</option>
+                <option value="3">⭐⭐⭐ 평범</option>
+                <option value="2">⭐⭐ 별로</option>
+                <option value="1">⭐ 다신 안감</option>
+              </select>
+            </div>
+            <div style={{ marginBottom: 16 }}>
+              <label style={{ display: 'block', fontSize: 13, marginBottom: 6, color: '#666' }}>메모</label>
+              <textarea value={form.memo} onChange={e => setForm({ ...form, memo: e.target.value })} rows={3} placeholder="웨이팅 있음, 주차 가능 등" style={{ width: '100%', padding: '10px 12px', border: '1px solid #e0e0e0', borderRadius: 8, fontSize: 13, resize: 'none', fontFamily: 'inherit', boxSizing: 'border-box' }} />
+            </div>
+          </div>
+          <div style={{ padding: 16, borderTop: '1px solid #e0e0e0', display: 'flex', gap: 8 }}>
+            <button onClick={() => setShowPanel(false)} style={{ flex: 1, padding: 12, border: '1px solid #e0e0e0', background: '#fff', borderRadius: 8, fontSize: 13, cursor: 'pointer' }}>취소</button>
+            <button onClick={savePlace} style={{ flex: 1, padding: 12, border: 'none', background: '#FF6B35', color: '#fff', borderRadius: 8, fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>저장</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
