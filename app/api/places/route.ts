@@ -88,7 +88,15 @@ export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
     const places = await getPlaces();
-    
+
+    // 중복 체크 (같은 이름 + 같은 주소)
+    const duplicate = places.find(p =>
+      p.name === body.name && p.address === body.address
+    );
+    if (duplicate) {
+      return NextResponse.json({ error: 'Duplicate place', existing: duplicate }, { status: 409 });
+    }
+
     const newPlace: Place = {
       id: `place_${Date.now()}`,
       name: body.name,
@@ -103,10 +111,10 @@ export async function POST(request: NextRequest) {
       visited: false,
       createdAt: new Date().toISOString()
     };
-    
+
     places.push(newPlace);
     await setPlaces(places);
-    
+
     return NextResponse.json(newPlace);
   } catch (error) {
     console.error('POST error:', error);

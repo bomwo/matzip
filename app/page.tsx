@@ -10,9 +10,11 @@ const categories: Record<string, { emoji: string; label: string }> = {
   western: { emoji: '🍝', label: '양식' },
   asian: { emoji: '🍜', label: '아시안' },
   salad: { emoji: '🥗', label: '샐러드' },
+  buffet: { emoji: '🍛', label: '점심뷔페' },
   dujjeonku: { emoji: '🧆', label: '두쫀쿠' },
   fastfood: { emoji: '🍔', label: '패스트푸드' },
   cafe: { emoji: '☕', label: '카페' },
+  company: { emoji: '🍻', label: '회식맛집' },
   other: { emoji: '🍽️', label: '기타' }
 };
 
@@ -138,76 +140,232 @@ export default function Home() {
     
   }, [mapLoaded]);
 
+  // 필터링된 장소 (마커용)
+  const filteredForMap = places.filter(place => {
+    if (filter !== 'all' && place.category !== filter) return false;
+    return true;
+  });
+
+  // 좌표로 그룹핑 (약 30m 반경)
+  const groupByLocation = (places: Place[]) => {
+    const gridSize = 0.00015; // 약 15m
+    const groups: Record<string, Place[]> = {};
+    places.forEach(place => {
+      const latGrid = Math.floor(place.lat / gridSize);
+      const lngGrid = Math.floor(place.lng / gridSize);
+      const key = `${latGrid}_${lngGrid}`;
+      if (!groups[key]) groups[key] = [];
+      groups[key].push(place);
+    });
+    return Object.values(groups);
+  };
+
+  const [expandedCluster, setExpandedCluster] = useState<string | null>(null);
+
   // 마커 업데이트
   useEffect(() => {
     if (!mapRef.current || !mapLoaded) return;
 
     // 기존 마커 제거
     markersRef.current.forEach(marker => marker.setMap(null));
-    overlaysRef.current.forEach(overlay => overlay.setMap(null));
+    overlaysRef.current.forEach(({ overlay }) => overlay.setMap(null));
     markersRef.current = [];
     overlaysRef.current = [];
 
-    // 새 마커 추가
-    places.forEach(place => {
-      const cat = categories[place.category] || categories.other;
-      const position = new window.kakao.maps.LatLng(place.lat, place.lng);
+    const groups = groupByLocation(filteredForMap);
 
-      // 커스텀 오버레이
+    groups.forEach(group => {
+      const firstPlace = group[0];
+      const position = new window.kakao.maps.LatLng(firstPlace.lat, firstPlace.lng);
+      const isCluster = group.length > 1;
+      const gridSize = 0.0003;
+      const clusterId = `${Math.floor(firstPlace.lat / gridSize)}_${Math.floor(firstPlace.lng / gridSize)}`;
+
       const content = document.createElement('div');
-      content.innerHTML = `
-        <div style="
-          display: flex;
-          flex-direction: column;
-          align-items: center;
-          cursor: pointer;
-        ">
-          <div class="marker-label" style="
-            background: #fff;
-            color: #333;
-            padding: 4px 10px;
-            border-radius: 20px;
-            font-size: 12px;
-            font-weight: 600;
-            white-space: nowrap;
-            box-shadow: 0 2px 8px rgba(0,0,0,0.25);
-            margin-bottom: 4px;
-            font-family: system-ui, -apple-system, sans-serif;
-          ">${place.name}</div>
+      content.style.position = 'relative';
+
+      if (isCluster) {
+        // 클러스터 마커 (여러 음식점)
+        const emojis = group.slice(0, 2).map(p => (categories[p.category] || categories.other).emoji).join('');
+        content.innerHTML = `
           <div style="
-            width: 36px;
-            height: 36px;
-            background: #fff;
-            border-radius: 50% 50% 50% 0;
-            transform: rotate(-45deg);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            cursor: pointer;
+            position: relative;
+          ">
+            <div class="marker-label" style="
+              background: #fff;
+              color: #333;
+              padding: 4px 10px;
+              border-radius: 20px;
+              font-size: 12px;
+              font-weight: 600;
+              white-space: nowrap;
+              box-shadow: 0 2px 8px rgba(0,0,0,0.25);
+              margin-bottom: 4px;
+              font-family: system-ui, -apple-system, sans-serif;
+            ">${group.length}개 음식점</div>
+            <div style="
+              width: 36px;
+              height: 36px;
+              background: #fff;
+              border-radius: 50% 50% 50% 0;
+              transform: rotate(-45deg);
+              display: flex;
+              align-items: center;
+              justify-content: center;
+              box-shadow: 0 3px 10px rgba(0,0,0,0.3);
+              border: 2px solid #fff;
+              position: relative;
+            ">
+              <span style="transform: rotate(45deg); font-size: 14px;">${emojis}</span>
+            </div>
+          </div>
+        `;
+
+        // 드롭다운 리스트
+        const dropdown = document.createElement('div');
+        dropdown.className = 'cluster-dropdown';
+        dropdown.style.cssText = `
+          display: none;
+          position: absolute;
+          top: 100%;
+          left: 50%;
+          transform: translateX(-50%);
+          background: #fff;
+          border-radius: 8px;
+          box-shadow: 0 4px 16px rgba(0,0,0,0.2);
+          min-width: 180px;
+          max-height: 200px;
+          overflow-y: auto;
+          z-index: 1000;
+          margin-top: 8px;
+        `;
+
+        group.forEach(place => {
+          const cat = categories[place.category] || categories.other;
+          const item = document.createElement('div');
+          item.style.cssText = `
+            padding: 10px 12px;
+            cursor: pointer;
+            border-bottom: 1px solid #f0f0f0;
+            font-size: 13px;
+            font-family: system-ui, -apple-system, sans-serif;
             display: flex;
             align-items: center;
-            justify-content: center;
-            box-shadow: 0 3px 10px rgba(0,0,0,0.3);
-            border: 2px solid #fff;
-          ">
-            <span style="transform: rotate(45deg); font-size: 18px;">${cat.emoji}</span>
-          </div>
-        </div>
-      `;
+            gap: 8px;
+          `;
+          item.innerHTML = `<span>${cat.emoji}</span><span>${place.name}</span>`;
+          item.onmouseenter = () => item.style.background = '#f5f5f5';
+          item.onmouseleave = () => item.style.background = '#fff';
+          item.onclick = (e) => {
+            e.stopPropagation();
+            setSelectedId(place.id);
+            setExpandedCluster(null);
+            dropdown.style.display = 'none';
+          };
+          dropdown.appendChild(item);
+        });
 
-      content.onclick = (e) => {
-        e.stopPropagation();
-        setSelectedId(prev => prev === place.id ? null : place.id);
-        mapRef.current.panTo(position);
-      };
+        content.appendChild(dropdown);
+
+        content.onclick = (e) => {
+          e.stopPropagation();
+          const isVisible = dropdown.style.display === 'block';
+          // 다른 드롭다운 닫기
+          document.querySelectorAll('.cluster-dropdown').forEach(d => {
+            (d as HTMLElement).style.display = 'none';
+          });
+          dropdown.style.display = isVisible ? 'none' : 'block';
+          setExpandedCluster(isVisible ? null : clusterId);
+          mapRef.current.panTo(position);
+        };
+      } else {
+        // 단일 마커
+        const cat = categories[firstPlace.category] || categories.other;
+        content.innerHTML = `
+          <div style="
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            cursor: pointer;
+          ">
+            <div class="marker-label" style="
+              background: #fff;
+              color: #333;
+              padding: 4px 10px;
+              border-radius: 20px;
+              font-size: 12px;
+              font-weight: 600;
+              white-space: nowrap;
+              box-shadow: 0 2px 8px rgba(0,0,0,0.25);
+              margin-bottom: 4px;
+              font-family: system-ui, -apple-system, sans-serif;
+            ">${firstPlace.name}</div>
+            <div style="
+              width: 36px;
+              height: 36px;
+              background: #fff;
+              border-radius: 50% 50% 50% 0;
+              transform: rotate(-45deg);
+              display: flex;
+              align-items: center;
+              justify-content: center;
+              box-shadow: 0 3px 10px rgba(0,0,0,0.3);
+              border: 2px solid #fff;
+            ">
+              <span style="transform: rotate(45deg); font-size: 18px;">${cat.emoji}</span>
+            </div>
+          </div>
+        `;
+
+        content.onclick = (e) => {
+          e.stopPropagation();
+          setSelectedId(prev => prev === firstPlace.id ? null : firstPlace.id);
+          mapRef.current.panTo(position);
+        };
+      }
 
       const overlay = new window.kakao.maps.CustomOverlay({
         position: position,
         content: content,
-        yAnchor: 1.3
+        yAnchor: 1.3,
+        zIndex: isCluster ? 10 : 1
       });
 
       overlay.setMap(mapRef.current);
-      overlaysRef.current.push(overlay);
+      overlaysRef.current.push({ overlay, placeId: isCluster ? clusterId : firstPlace.id, isCluster });
     });
 
-  }, [places, mapLoaded]);
+  }, [places, mapLoaded, filter]);
+
+  // 선택된 마커 z-index 높이기
+  useEffect(() => {
+    overlaysRef.current.forEach(({ overlay, placeId, isCluster }) => {
+      if (isCluster) {
+        overlay.setZIndex(10);
+      } else {
+        overlay.setZIndex(placeId === selectedId ? 100 : 1);
+      }
+    });
+  }, [selectedId]);
+
+  // 지도 클릭시 드롭다운 닫기
+  useEffect(() => {
+    if (!mapRef.current) return;
+    const closeDropdowns = () => {
+      document.querySelectorAll('.cluster-dropdown').forEach(d => {
+        (d as HTMLElement).style.display = 'none';
+      });
+      setExpandedCluster(null);
+    };
+    window.kakao?.maps.event.addListener(mapRef.current, 'click', closeDropdowns);
+    return () => {
+      window.kakao?.maps.event.removeListener(mapRef.current, 'click', closeDropdowns);
+    };
+  }, [mapLoaded]);
 
   // 필터링
   const filteredPlaces = places.filter(place => {
@@ -286,7 +444,7 @@ export default function Home() {
     places.keywordSearch(form.name, (result: any, status: any) => {
       setSearching(false);
       if (status === window.kakao.maps.services.Status.OK) {
-        setSearchResults(result.slice(0, 5)); // 상위 5개만
+        setSearchResults(result.slice(0, 10)); // 상위 10개
       } else {
         setSearchResults([]);
         alert('검색 결과가 없습니다');
@@ -344,11 +502,18 @@ export default function Home() {
           body: JSON.stringify(data)
         });
       } else {
-        await fetch('/api/places', {
+        const res = await fetch('/api/places', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(data)
         });
+        if (res.status === 409) {
+          alert('이미 등록된 음식점입니다.');
+          return;
+        }
+        if (!res.ok) {
+          throw new Error('Failed to save');
+        }
       }
       await fetchPlaces();
       setShowPanel(false);
@@ -357,9 +522,15 @@ export default function Home() {
     }
   };
 
-  // 삭제
+  // 삭제 (비밀번호 필요)
   const deletePlace = async (id: string) => {
-    if (!confirm('삭제할까요?')) return;
+    const password = prompt('삭제 비밀번호를 입력하세요:');
+    if (!password) return;
+    if (password !== 'matzip2025') {
+      alert('비밀번호가 틀렸습니다.');
+      return;
+    }
+    if (!confirm('정말 삭제할까요?')) return;
     try {
       await fetch(`/api/places?id=${id}`, { method: 'DELETE' });
       await fetchPlaces();
@@ -552,6 +723,7 @@ export default function Home() {
                   
                   <div style={{ position: 'absolute', top: 10, right: 10, display: 'flex', gap: 4 }}>
                     <button onClick={(e) => { e.stopPropagation(); openEditPanel(place); }} style={{ width: 26, height: 26, border: '1px solid #e0e0e0', background: '#fff', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>✎</button>
+                    <button onClick={(e) => { e.stopPropagation(); deletePlace(place.id); }} style={{ width: 26, height: 26, border: '1px solid #e0e0e0', background: '#fff', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>×</button>
                   </div>
                 </div>
               );
