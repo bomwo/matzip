@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getPlaces, setPlaces } from '@/lib/store';
+import { getCandidates, getPlaces, setCandidates, setPlaces } from '@/lib/store';
 import type { Place } from '@/lib/types';
 
 // GET - 전체 목록 조회
@@ -19,9 +19,12 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const places = await getPlaces();
 
-    // 중복 체크 (같은 이름 + 같은 주소)
+    const kakaoId = typeof body.kakaoId === 'string' && body.kakaoId ? body.kakaoId : undefined;
+
+    // 중복 체크 (같은 카카오 장소, 또는 같은 이름 + 같은 주소)
     const duplicate = places.find(p =>
-      p.name === body.name && p.address === body.address
+      (kakaoId && p.external?.kakaoId === kakaoId) ||
+      (p.name === body.name && p.address === body.address)
     );
     if (duplicate) {
       return NextResponse.json({ error: 'Duplicate place', existing: duplicate }, { status: 409 });
@@ -42,8 +45,24 @@ export async function POST(request: NextRequest) {
       createdAt: new Date().toISOString()
     };
 
+    // 카카오에서 고른 장소면 ID를 남기고, 자동 수집 후보였다면 모아둔 외부 정보를 옮긴 뒤 후보에서 뺀다
+    let candidates: Awaited<ReturnType<typeof getCandidates>> | null = null;
+    if (kakaoId) {
+      candidates = await getCandidates();
+      const candidate = candidates.find(c => c.kakaoId === kakaoId);
+      newPlace.external = {
+        ...candidate?.external,
+        kakaoId,
+        kakaoUrl: typeof body.kakaoUrl === 'string' ? body.kakaoUrl : candidate?.kakaoUrl,
+        kakaoCategory: typeof body.kakaoCategory === 'string' ? body.kakaoCategory : candidate?.kakaoCategory
+      };
+    }
+
     places.push(newPlace);
     await setPlaces(places);
+    if (candidates?.some(c => c.kakaoId === kakaoId)) {
+      await setCandidates(candidates.filter(c => c.kakaoId !== kakaoId));
+    }
 
     return NextResponse.json(newPlace);
   } catch (error) {

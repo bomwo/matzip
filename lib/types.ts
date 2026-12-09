@@ -36,4 +36,59 @@ export interface Place {
   comments?: Comment[];
   visits?: Visit[];
   ratings?: Rating[];
+  external?: ExternalInfo;
+}
+
+// 외부 API에서 모은 정보. 크론이 채우고, 없으면 추천에서 무시한다.
+export interface GoogleInfo {
+  placeId: string;
+  rating: number | null;
+  ratingCount: number;
+  priceLevel: string | null;
+  // regularOpeningHours.periods 그대로 (day: 0=일요일)
+  openingPeriods: OpeningPeriod[] | null;
+  fetchedAt: string;
+}
+
+export interface OpeningPeriod {
+  open: { day: number; hour: number; minute: number };
+  close?: { day: number; hour: number; minute: number };
+}
+
+export interface NaverInfo {
+  blogCount: number;
+  fetchedAt: string;
+}
+
+export interface ExternalInfo {
+  kakaoId?: string;
+  kakaoUrl?: string;
+  kakaoCategory?: string;
+  google?: GoogleInfo | null; // null = 찾아봤지만 못 찾음
+  googleCheckedAt?: string;
+  naver?: NaverInfo;
+}
+
+// 카카오 로컬로 자동 수집한, 아직 지도에 안 올라간 식당
+export interface Candidate {
+  kakaoId: string;
+  name: string;
+  category: string;
+  kakaoCategory: string;
+  address: string;
+  phone: string;
+  lat: number;
+  lng: number;
+  kakaoUrl: string;
+  collectedAt: string;
+  external?: ExternalInfo;
+}
+
+export interface Weather {
+  // 기준 시각(점심 12시) 예보
+  forecastFor: string;
+  temperature: number | null;
+  precipitationType: number; // PTY: 0 없음, 1 비, 2 비/눈, 3 눈, 4 소나기
+  precipitationProbability: number | null; // POP %
+  condition: 'rainy' | 'cold' | 'hot' | 'clear';
 }
