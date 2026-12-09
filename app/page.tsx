@@ -1,8 +1,10 @@
 'use client';
 
 import { useState, useEffect, useRef } from 'react';
-import type { Comment, Place } from '@/lib/types';
-import { recommend, ratingStats, walkMinutes, type Scored } from '@/lib/recommend';
+import type { Candidate, Comment, Place, Weather } from '@/lib/types';
+import { recommend, ratingStats, walkMinutes, hasEvidence, type Scored } from '@/lib/recommend';
+import { mapKakaoCategory } from '@/lib/external/kakao';
+import { isOpenAt } from '@/lib/external/google';
 
 // 카테고리 설정
 const categories: Record<string, { emoji: string; label: string }> = {
@@ -33,6 +35,24 @@ const formatPrice = (value: number | null) => {
 
 const NICKNAME_KEY = 'matzip-nickname';
 
+const WEATHER_TEXT: Record<Weather['condition'], string> = {
+  rainy: '☔ 비 예보 · 가까운 곳, 따뜻한 국물 위주',
+  cold: '🥶 추운 날 · 가까운 곳, 따뜻한 국물 위주',
+  hot: '🥵 더운 날 · 가까운 곳, 시원한 메뉴 위주',
+  clear: ''
+};
+
+const EMPTY_FORM = {
+  name: '', category: 'korean', price: '', menu: '',
+  address: '', lat: '', lng: '', rating: '', memo: '',
+  kakaoId: '', kakaoUrl: '', kakaoCategory: ''
+};
+
+// 후보 정렬용: 구글 리뷰 수와 블로그 후기 수
+const candidateRank = (c: Candidate) =>
+  (c.external?.google?.rating ?? 0) * Math.log10(1 + (c.external?.google?.ratingCount ?? 0)) +
+  Math.log10(1 + (c.external?.naver?.blogCount ?? 0));
+
 const ratingLabel = (place: Place) => {
   const { avg, count } = ratingStats(place);
   if (avg === null) return null;
@@ -53,10 +73,9 @@ export default function Home() {
   const markersRef = useRef<any[]>([]);
   const overlaysRef = useRef<any[]>([]);
 
-  const [form, setForm] = useState({
-    name: '', category: 'korean', price: '', menu: '',
-    address: '', lat: '', lng: '', rating: '', memo: ''
-  });
+  const [form, setForm] = useState(EMPTY_FORM);
+  const [candidates, setCandidates] = useState<Candidate[]>([]);
+  const [weather, setWeather] = useState<Weather | null>(null);
   const [searchResults, setSearchResults] = useState<any[]>([]);
   const [searching, setSearching] = useState(false);
   const [newComment, setNewComment] = useState('');
@@ -97,7 +116,18 @@ export default function Home() {
   // 데이터 불러오기
   useEffect(() => {
     fetchPlaces();
+    fetchCandidates();
+    fetch('/api/weather').then(res => res.json()).then(setWeather).catch(() => setWeather(null));
   }, []);
+
+  const fetchCandidates = async () => {
+    try {
+      const res = await fetch('/api/candidates');
+      setCandidates(await res.json());
+    } catch (err) {
+      console.error('Failed to fetch candidates:', err);
+    }
+  };
 
   const fetchPlaces = async () => {
     try {
@@ -412,7 +442,7 @@ export default function Home() {
   // 추가/수정 패널
   const openAddPanel = () => {
     setEditingPlace(null);
-    setForm({ name: '', category: 'korean', price: '', menu: '', address: '', lat: '', lng: '', rating: '', memo: '' });
+    setForm(EMPTY_FORM);
     setSearchResults([]);
     setShowPanel(true);
   };
@@ -428,7 +458,8 @@ export default function Home() {
       lat: String(place.lat),
       lng: String(place.lng),
       rating: place.rating ? String(place.rating) : '',
-      memo: place.memo || ''
+      memo: place.memo || '',
+      kakaoId: '', kakaoUrl: '', kakaoCategory: ''
     });
     setSearchResults([]);
     setShowPanel(true);
@@ -467,9 +498,13 @@ export default function Home() {
     setForm(prev => ({
       ...prev,
       name: place.place_name,
+      category: editingPlace ? prev.category : mapKakaoCategory(place.category_name || ''),
       address: place.road_address_name || place.address_name,
       lat: place.y,
-      lng: place.x
+      lng: place.x,
+      kakaoId: place.id || '',
+      kakaoUrl: place.place_url || '',
+      kakaoCategory: place.category_name || ''
     }));
     setSearchResults([]);
     
@@ -501,7 +536,8 @@ export default function Home() {
       lat: parseFloat(form.lat),
       lng: parseFloat(form.lng),
       rating: form.rating ? parseInt(form.rating) : null,
-      memo: form.memo.trim()
+      memo: form.memo.trim(),
+      ...(editingPlace ? {} : { kakaoId: form.kakaoId, kakaoUrl: form.kakaoUrl, kakaoCategory: form.kakaoCategory })
     };
 
     try {
@@ -525,7 +561,7 @@ export default function Home() {
           throw new Error('Failed to save');
         }
       }
-      await fetchPlaces();
+      await Promise.all([fetchPlaces(), fetchCandidates()]);
       setShowPanel(false);
     } catch (err) {
       alert('저장 실패');
@@ -606,7 +642,7 @@ export default function Home() {
 
   // 오늘의 추천 뽑기
   const drawPicks = () => {
-    const result = recommend(places, { nickname: nickname || undefined });
+    const result = recommend(places, { nickname: nickname || undefined, weather, candidates });
     if (result.length === 0) {
       alert('추천할 음식점이 없습니다. 먼저 음식점을 추가해주세요.');
       return;
@@ -615,7 +651,34 @@ export default function Home() {
     if (isMobile) setShowList(false);
   };
 
+  // 후보를 추가 패널에 채워 넣기
+  const addFromCandidate = (c: Candidate) => {
+    setEditingPlace(null);
+    setForm({
+      ...EMPTY_FORM,
+      name: c.name,
+      category: c.category,
+      address: c.address,
+      lat: String(c.lat),
+      lng: String(c.lng),
+      kakaoId: c.kakaoId,
+      kakaoUrl: c.kakaoUrl,
+      kakaoCategory: c.kakaoCategory
+    });
+    setSearchResults([]);
+    setShowPanel(true);
+  };
+
+  const panTo = (lat: number, lng: number) => {
+    if (!mapRef.current) return;
+    mapRef.current.panTo(new window.kakao.maps.LatLng(lat, lng));
+    mapRef.current.setLevel(3);
+  };
+
+  const topCandidates = candidates.filter(hasEvidence).sort((a, b) => candidateRank(b) - candidateRank(a)).slice(0, 10);
+
   const selectedPlace = places.find(p => p.id === selectedId);
+  const selectedOpen = isOpenAt(selectedPlace?.external?.google?.openingPeriods, new Date());
   const myRating = selectedPlace?.ratings?.find(r => r.nickname === nickname)?.score;
   const selectedVisits = selectedPlace?.visits ?? [];
   const selectedUps = selectedVisits.filter(v => v.verdict === 'up').length;
@@ -808,20 +871,33 @@ export default function Home() {
                 <button onClick={() => setPicks(null)} style={{ background: 'none', border: 'none', fontSize: 18, cursor: 'pointer', color: '#999' }}>×</button>
               </div>
             </div>
-            {picks.map(({ place, reasons }) => {
+            {weather && WEATHER_TEXT[weather.condition] && (
+              <div style={{ fontSize: 12, color: '#555', background: '#F0F6FF', padding: '6px 10px', borderRadius: 8, marginBottom: 8 }}>
+                {WEATHER_TEXT[weather.condition]}
+                {weather.temperature !== null && ` (${weather.temperature}°C)`}
+              </div>
+            )}
+            {picks.map(({ place, reasons, candidate }) => {
               const cat = categories[place.category] || categories.other;
               return (
                 <div
                   key={place.id}
-                  onClick={() => selectPlace(place)}
+                  onClick={() => (candidate ? panTo(place.lat, place.lng) : selectPlace(place))}
                   style={{ padding: '10px 12px', marginBottom: 6, border: '1px solid', borderColor: selectedId === place.id ? '#FF6B35' : '#eee', borderRadius: 10, cursor: 'pointer' }}
                 >
                   <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                     <span>{cat.emoji}</span>
                     <span style={{ fontSize: 14, fontWeight: 600 }}>{place.name}</span>
                     {place.price && <span style={{ fontSize: 12, color: '#FF6B35', fontWeight: 700 }}>{formatPrice(place.price)}원</span>}
+                    {candidate && <span style={{ fontSize: 11, background: '#E8F5E9', color: '#2E7D32', padding: '2px 6px', borderRadius: 4 }}>🆕 새로 찾은 곳</span>}
                   </div>
                   {reasons.length > 0 && <div style={{ fontSize: 12, color: '#888', marginTop: 4 }}>{reasons.join(' · ')}</div>}
+                  {candidate && (
+                    <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+                      <a href={candidate.kakaoUrl} target="_blank" rel="noreferrer" onClick={e => e.stopPropagation()} style={{ fontSize: 12, color: '#666' }}>카카오맵에서 보기</a>
+                      <button onClick={e => { e.stopPropagation(); addFromCandidate(candidate); }} style={{ fontSize: 12, border: 'none', background: 'none', color: '#FF6B35', cursor: 'pointer', padding: 0 }}>+ 지도에 추가</button>
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -856,6 +932,17 @@ export default function Home() {
             </div>
             
             <div style={{ fontSize: 13, color: '#666', marginBottom: 8 }}>📍 {selectedPlace.address}</div>
+
+            {(selectedPlace.external?.google?.rating || selectedPlace.external?.naver || selectedPlace.external?.kakaoUrl || selectedOpen !== null) && (
+              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', fontSize: 12, color: '#777', marginBottom: 8 }}>
+                {selectedOpen !== null && <span style={{ color: selectedOpen ? '#2E7D32' : '#C62828' }}>{selectedOpen ? '영업 중' : '영업 종료'}</span>}
+                {selectedPlace.external?.google?.rating && (
+                  <span>Google ★{selectedPlace.external.google.rating.toFixed(1)} ({selectedPlace.external.google.ratingCount.toLocaleString('ko-KR')})</span>
+                )}
+                {selectedPlace.external?.naver && <span>블로그 {selectedPlace.external.naver.blogCount.toLocaleString('ko-KR')}건</span>}
+                {selectedPlace.external?.kakaoUrl && <a href={selectedPlace.external.kakaoUrl} target="_blank" rel="noreferrer" style={{ color: '#777' }}>카카오맵</a>}
+              </div>
+            )}
             
             {selectedPlace.menu && (
               <div style={{ background: '#f9f9f9', padding: 10, borderRadius: 8, marginBottom: 8 }}>
@@ -997,6 +1084,33 @@ export default function Home() {
                 </div>
               )}
             </div>
+
+            {/* 자동 수집한 주변 후보 */}
+            {!editingPlace && !form.lat && topCandidates.length > 0 && (
+              <div style={{ marginBottom: 20 }}>
+                <div style={{ fontSize: 13, marginBottom: 8, color: '#666', fontWeight: 600 }}>🆕 주변에서 찾은 후보</div>
+                <div style={{ background: '#fff', borderRadius: 8, border: '1px solid #e0e0e0', overflow: 'hidden' }}>
+                  {topCandidates.map((c, idx) => (
+                    <div
+                      key={c.kakaoId}
+                      onClick={() => addFromCandidate(c)}
+                      style={{ padding: 12, borderBottom: idx < topCandidates.length - 1 ? '1px solid #f0f0f0' : 'none', cursor: 'pointer' }}
+                    >
+                      <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 2 }}>
+                        {(categories[c.category] || categories.other).emoji} {c.name}
+                      </div>
+                      <div style={{ fontSize: 12, color: '#888' }}>
+                        {[
+                          c.external?.google?.rating ? `Google ★${c.external.google.rating.toFixed(1)} (${c.external.google.ratingCount})` : null,
+                          c.external?.naver ? `블로그 ${c.external.naver.blogCount.toLocaleString('ko-KR')}건` : null,
+                          `도보 약 ${walkMinutes(c)}분`
+                        ].filter(Boolean).join(' · ')}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* 선택된 정보 표시 */}
             {form.lat && form.lng && (

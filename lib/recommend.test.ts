@@ -83,3 +83,56 @@ test('후보가 부족하면 있는 만큼만 돌려준다', () => {
   assert.equal(recommend([place()], { now: NOW }).length, 1);
   assert.equal(recommend([], { now: NOW }).length, 0);
 });
+
+test('구글 평점이 충분하면 기본값 대신 쓴다', () => {
+  const good = place({ external: { google: { placeId: 'g', rating: 4.6, ratingCount: 500, priceLevel: null, openingPeriods: null, fetchedAt: daysAgo(1) } } });
+  const bad = place({ external: { google: { placeId: 'h', rating: 3.0, ratingCount: 500, priceLevel: null, openingPeriods: null, fetchedAt: daysAgo(1) } } });
+  const few = place({ external: { google: { placeId: 'i', rating: 1.0, ratingCount: 3, priceLevel: null, openingPeriods: null, fetchedAt: daysAgo(1) } } });
+  const none = place();
+  const s = (p: Place) => scorePlace(p, { now: NOW }).score;
+  assert.ok(s(good) > s(none) && s(none) > s(bad));
+  assert.equal(s(few), s(none)); // 리뷰가 적으면 무시
+});
+
+test('비 오는 날은 국물 메뉴를 올리고 먼 곳을 더 내린다', () => {
+  const rainy = { forecastFor: '', temperature: 10, precipitationType: 1, precipitationProbability: 80, condition: 'rainy' as const };
+  const soup = place({ menu: '순대국밥' });
+  const pasta = place({ menu: '파스타' });
+  assert.ok(scorePlace(soup, { now: NOW, weather: rainy }).score > scorePlace(pasta, { now: NOW, weather: rainy }).score);
+  assert.equal(scorePlace(soup, { now: NOW }).score, scorePlace(pasta, { now: NOW }).score);
+
+  const far = place({ lat: ORIGIN.lat + 0.005 });
+  const drop = (w?: typeof rainy) => scorePlace(place(), { now: NOW, weather: w }).score - scorePlace(far, { now: NOW, weather: w }).score;
+  assert.ok(drop(rainy) > drop());
+});
+
+test('영업시간상 지금 닫힌 곳은 추천하지 않는다', () => {
+  const closed = place({
+    external: {
+      google: {
+        placeId: 'g', rating: 5, ratingCount: 999, priceLevel: null, fetchedAt: daysAgo(1),
+        openingPeriods: [{ open: { day: 1, hour: 17, minute: 0 }, close: { day: 1, hour: 23, minute: 0 } }],
+      },
+    },
+  });
+  const picks = recommend([closed, place({ category: 'japanese' })], { now: new Date('2026-03-09T12:00:00+09:00') });
+  assert.deepEqual(picks.map(p => p.place.id), [picks[0].place.id]);
+  assert.notEqual(picks[0].place.id, closed.id);
+});
+
+test('근거 있는 자동 수집 후보는 마지막 한 자리에만 들어간다', () => {
+  const mk = (kakaoId: string, blogs: number) => ({
+    kakaoId, name: `후보${kakaoId}`, category: 'western', kakaoCategory: '음식점 > 양식', address: '', phone: '',
+    lat: ORIGIN.lat, lng: ORIGIN.lng, kakaoUrl: '', collectedAt: daysAgo(1),
+    external: { naver: { blogCount: blogs, fetchedAt: daysAgo(1) } },
+  });
+  const places = [place({ category: 'korean' }), place({ category: 'japanese' }), place({ category: 'chinese' })];
+  const picks = recommend(places, { now: NOW, candidates: [mk('a', 5000), mk('b', 2), mk('c', 3000)] });
+  assert.equal(picks.length, 3);
+  assert.equal(picks.filter(p => p.candidate).length, 1);
+  assert.ok(picks[2].candidate);
+  assert.notEqual(picks[2].candidate!.kakaoId, 'b'); // 근거 없는 후보는 제외
+
+  // 후보를 안 주면 예전과 같다
+  assert.equal(recommend(places, { now: NOW }).filter(p => p.candidate).length, 0);
+});

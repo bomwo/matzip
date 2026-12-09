@@ -50,6 +50,25 @@ git push -u origin main
 
 Settings에서 환경변수 추가 후 **Redeploy** 필요
 
+### 6. (선택) 외부 API 연결
+
+키를 넣은 것만 켜지고, 하나도 없어도 앱은 그대로 동작합니다. 변수 설명은 `.env.example`에 있습니다.
+
+| 기능 | 환경변수 | 하는 일 |
+|---|---|---|
+| 주변 후보 자동 수집 | `KAKAO_REST_API_KEY` | 반경 안 음식점을 모아 "새로 찾은 곳" 후보로 저장. 등록된 장소엔 카카오맵 링크를 붙임 |
+| 구글 평점·영업시간 | `GOOGLE_PLACES_API_KEY` | 구글 평점을 추천의 기본 평점으로 쓰고, 지금 닫힌 곳은 추천에서 뺌 (유료, 하루 15건까지만 호출) |
+| 블로그 후기 수 | `NAVER_CLIENT_ID`, `NAVER_CLIENT_SECRET` | 블로그 언급 수를 인기도로 반영 |
+| 날씨 | `KMA_SERVICE_KEY` | 비·추위엔 가까운 곳과 국물, 더위엔 시원한 메뉴를 올림 |
+
+카카오·구글·네이버는 하루 한 번 `/api/cron/refresh`가 갱신합니다(`vercel.json`, 매일 10:30 KST). `CRON_SECRET`을 설정해야 돌고, 처음 한 번은 직접 호출하면 바로 채워집니다.
+
+```bash
+curl -H "Authorization: Bearer $CRON_SECRET" https://your-project.vercel.app/api/cron/refresh
+```
+
+구글 정보는 약관에 맞춰 30일이 지나면 지우고, 화면에 출처(Google)를 표시합니다.
+
 ## 로컬 개발
 
 ```bash
@@ -62,6 +81,9 @@ cp .env.example .env.local
 
 # 개발 서버 실행
 npm run dev
+
+# 테스트 (Node 22.6 이상)
+npm test
 ```
 
 http://localhost:3000 에서 확인
