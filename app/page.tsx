@@ -1,6 +1,8 @@
 'use client';
 
 import { useState, useEffect, useRef } from 'react';
+import type { Comment, Place } from '@/lib/types';
+import { recommend, ratingStats, walkMinutes, type Scored } from '@/lib/recommend';
 
 // 카테고리 설정
 const categories: Record<string, { emoji: string; label: string }> = {
@@ -18,28 +20,6 @@ const categories: Record<string, { emoji: string; label: string }> = {
   other: { emoji: '🍽️', label: '기타' }
 };
 
-interface Comment {
-  id: string;
-  text: string;
-  createdAt: string;
-}
-
-interface Place {
-  id: string;
-  name: string;
-  category: string;
-  price: number | null;
-  menu: string;
-  address: string;
-  lat: number;
-  lng: number;
-  rating: number | null;
-  memo: string;
-  visited: boolean;
-  createdAt: string;
-  comments?: Comment[];
-}
-
 declare global {
   interface Window {
     kakao: any;
@@ -49,6 +29,14 @@ declare global {
 const formatPrice = (value: number | null) => {
   if (!value) return '';
   return String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+};
+
+const NICKNAME_KEY = 'matzip-nickname';
+
+const ratingLabel = (place: Place) => {
+  const { avg, count } = ratingStats(place);
+  if (avg === null) return null;
+  return `⭐ ${avg.toFixed(1)}${count > 1 ? ` (${count}명)` : ''}`;
 };
 
 export default function Home() {
@@ -75,6 +63,28 @@ export default function Home() {
   const [showList, setShowList] = useState(false);
   const [isMobile, setIsMobile] = useState(false);
   const [sortBy, setSortBy] = useState<'name' | 'rating' | 'price'>('name');
+  const [nickname, setNickname] = useState('');
+  const [picks, setPicks] = useState<Scored[] | null>(null);
+
+  // 닉네임 불러오기 (추천 개인화·방문 기록용, 이 브라우저에만 저장)
+  useEffect(() => {
+    setNickname(localStorage.getItem(NICKNAME_KEY) || '');
+  }, []);
+
+  const changeNickname = (value: string) => {
+    const trimmed = value.trim().slice(0, 20);
+    setNickname(trimmed);
+    if (trimmed) localStorage.setItem(NICKNAME_KEY, trimmed);
+    else localStorage.removeItem(NICKNAME_KEY);
+  };
+
+  const ensureNickname = () => {
+    if (nickname) return nickname;
+    const input = prompt('닉네임을 입력하세요 (내가 최근에 먹은 곳을 빼고 추천하는 데 씁니다)');
+    if (!input?.trim()) return null;
+    changeNickname(input);
+    return input.trim().slice(0, 20);
+  };
 
   // 모바일 감지
   useEffect(() => {
@@ -378,7 +388,7 @@ export default function Home() {
     if (filter !== 'all' && place.category !== filter) return false;
     return true;
   }).sort((a, b) => {
-    if (sortBy === 'rating') return (b.rating || 0) - (a.rating || 0);
+    if (sortBy === 'rating') return (ratingStats(b).avg || 0) - (ratingStats(a).avg || 0);
     if (sortBy === 'price') return (a.price || 99999) - (b.price || 99999);
     return (a.name || '').localeCompare(b.name || '', 'ko');
   });
@@ -577,7 +587,38 @@ export default function Home() {
     }
   };
 
+  // 방문 기록(👍/👎) 또는 내 평점 남기기
+  const sendFeedback = async (place: Place, feedback: { verdict?: 'up' | 'down'; score?: number }) => {
+    const name = ensureNickname();
+    if (!name) return;
+    try {
+      const res = await fetch('/api/places/feedback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: place.id, nickname: name, ...feedback })
+      });
+      if (!res.ok) throw new Error('Failed to save feedback');
+      await fetchPlaces();
+    } catch (err) {
+      alert('저장 실패');
+    }
+  };
+
+  // 오늘의 추천 뽑기
+  const drawPicks = () => {
+    const result = recommend(places, { nickname: nickname || undefined });
+    if (result.length === 0) {
+      alert('추천할 음식점이 없습니다. 먼저 음식점을 추가해주세요.');
+      return;
+    }
+    setPicks(result);
+    if (isMobile) setShowList(false);
+  };
+
   const selectedPlace = places.find(p => p.id === selectedId);
+  const myRating = selectedPlace?.ratings?.find(r => r.nickname === nickname)?.score;
+  const selectedVisits = selectedPlace?.visits ?? [];
+  const selectedUps = selectedVisits.filter(v => v.verdict === 'up').length;
 
   return (
     <div style={{ display: 'flex', height: '100vh', fontFamily: 'system-ui, -apple-system, sans-serif', flexDirection: isMobile ? 'column' : 'row' }}>
@@ -586,6 +627,9 @@ export default function Home() {
         <div style={{ padding: '12px 16px', background: '#fff', borderBottom: '1px solid #e0e0e0', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <h1 style={{ fontSize: 16, fontWeight: 700, margin: 0 }}>🍚 15,000원 점심</h1>
           <div style={{ display: 'flex', gap: 8 }}>
+            <button onClick={drawPicks} style={{ background: '#333', color: '#fff', border: 'none', padding: '8px 12px', borderRadius: 6, fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>
+              🎲 추천
+            </button>
             <button onClick={() => setShowList(!showList)} style={{ background: showList ? '#FF6B35' : '#f5f5f5', color: showList ? '#fff' : '#333', border: 'none', padding: '8px 12px', borderRadius: 6, fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>
               {showList ? '지도' : `목록 ${stats.total}`}
             </button>
@@ -614,12 +658,25 @@ export default function Home() {
           <div style={{ padding: '20px', borderBottom: '1px solid #e0e0e0' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <h1 style={{ fontSize: 18, fontWeight: 700, margin: 0 }}>🍚 15,000원 점심</h1>
-              <button onClick={openAddPanel} style={{ background: '#FF6B35', color: '#fff', border: 'none', padding: '8px 16px', borderRadius: 8, fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>
-                + 추가
-              </button>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button onClick={drawPicks} style={{ background: '#333', color: '#fff', border: 'none', padding: '8px 12px', borderRadius: 8, fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>
+                  🎲 오늘 뭐 먹지?
+                </button>
+                <button onClick={openAddPanel} style={{ background: '#FF6B35', color: '#fff', border: 'none', padding: '8px 16px', borderRadius: 8, fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>
+                  + 추가
+                </button>
+              </div>
             </div>
-            <div style={{ display: 'flex', gap: 16, marginTop: 12, fontSize: 13, color: '#666' }}>
+            <div style={{ display: 'flex', gap: 16, marginTop: 12, fontSize: 13, color: '#666', alignItems: 'center' }}>
               <span>전체 <strong style={{ color: '#FF6B35' }}>{stats.total}</strong>개</span>
+              <input
+                type="text"
+                value={nickname}
+                onChange={e => changeNickname(e.target.value)}
+                placeholder="닉네임 (추천 개인화)"
+                maxLength={20}
+                style={{ flex: 1, padding: '6px 8px', border: '1px solid #e0e0e0', borderRadius: 6, fontSize: 12, outline: 'none' }}
+              />
             </div>
           </div>
         )}
@@ -716,7 +773,8 @@ export default function Home() {
                   </div>
                   <div style={{ display: 'flex', gap: 12, marginBottom: 4 }}>
                     {place.price && <span style={{ fontSize: 13, color: '#FF6B35', fontWeight: 700 }}>{formatPrice(place.price)}원</span>}
-                    {place.rating && <span style={{ fontSize: 13, color: '#FFB800' }}>{'⭐'.repeat(place.rating)}</span>}
+                    {ratingLabel(place) && <span style={{ fontSize: 13, color: '#FFB800' }}>{ratingLabel(place)}</span>}
+                    {(place.visits?.length ?? 0) > 0 && <span style={{ fontSize: 12, color: '#999' }}>방문 {place.visits!.length}회</span>}
                   </div>
                   <div style={{ fontSize: 13, color: '#666' }}>{place.address || '-'}</div>
                   {place.menu && <div style={{ fontSize: 13, color: '#444', marginTop: 6, paddingTop: 6, borderTop: '1px dashed #e0e0e0' }}>🍴 {place.menu}</div>}
@@ -735,6 +793,41 @@ export default function Home() {
       {/* 지도 */}
       <div style={{ flex: 1, position: 'relative' }}>
         <div id="map" style={{ width: '100%', height: '100%' }} />
+
+        {/* 오늘의 추천 */}
+        {picks && (
+          <div style={{
+            position: 'absolute', top: 16, left: 16, right: 16, maxWidth: 400,
+            background: '#fff', borderRadius: 16, padding: 16,
+            boxShadow: '0 4px 20px rgba(0,0,0,0.15)', zIndex: 1001
+          }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+              <span style={{ fontSize: 15, fontWeight: 700 }}>🎲 오늘의 추천{nickname ? ` · ${nickname}` : ''}</span>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button onClick={drawPicks} style={{ padding: '4px 10px', border: '1px solid #e0e0e0', background: '#fff', borderRadius: 6, fontSize: 12, cursor: 'pointer' }}>다시 뽑기</button>
+                <button onClick={() => setPicks(null)} style={{ background: 'none', border: 'none', fontSize: 18, cursor: 'pointer', color: '#999' }}>×</button>
+              </div>
+            </div>
+            {picks.map(({ place, reasons }) => {
+              const cat = categories[place.category] || categories.other;
+              return (
+                <div
+                  key={place.id}
+                  onClick={() => selectPlace(place)}
+                  style={{ padding: '10px 12px', marginBottom: 6, border: '1px solid', borderColor: selectedId === place.id ? '#FF6B35' : '#eee', borderRadius: 10, cursor: 'pointer' }}
+                >
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                    <span>{cat.emoji}</span>
+                    <span style={{ fontSize: 14, fontWeight: 600 }}>{place.name}</span>
+                    {place.price && <span style={{ fontSize: 12, color: '#FF6B35', fontWeight: 700 }}>{formatPrice(place.price)}원</span>}
+                  </div>
+                  {reasons.length > 0 && <div style={{ fontSize: 12, color: '#888', marginTop: 4 }}>{reasons.join(' · ')}</div>}
+                </div>
+              );
+            })}
+            {!nickname && <div style={{ fontSize: 11, color: '#aaa', marginTop: 4 }}>닉네임을 정하면 최근에 먹은 곳을 빼고 추천합니다.</div>}
+          </div>
+        )}
         
         {/* 선택된 장소 팝업 */}
         {selectedPlace && (
@@ -755,7 +848,8 @@ export default function Home() {
                 </div>
                 <div style={{ display: 'flex', gap: 12 }}>
                   {selectedPlace.price && <span style={{ fontSize: 14, color: '#FF6B35', fontWeight: 700 }}>{formatPrice(selectedPlace.price)}원</span>}
-                  {selectedPlace.rating && <span style={{ fontSize: 14, color: '#FFB800' }}>{'⭐'.repeat(selectedPlace.rating)}</span>}
+                  {ratingLabel(selectedPlace) && <span style={{ fontSize: 14, color: '#FFB800' }}>{ratingLabel(selectedPlace)}</span>}
+                  <span style={{ fontSize: 13, color: '#999' }}>도보 약 {walkMinutes(selectedPlace)}분</span>
                 </div>
               </div>
               <button onClick={() => setSelectedId(null)} style={{ background: 'none', border: 'none', fontSize: 20, cursor: 'pointer', color: '#999' }}>×</button>
@@ -775,6 +869,28 @@ export default function Home() {
                 💬 {selectedPlace.memo}
               </div>
             )}
+
+            {/* 방문 기록 · 내 평점 */}
+            <div style={{ marginBottom: 12, padding: 10, background: '#F7F7F7', borderRadius: 8 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                <span style={{ fontSize: 12, color: '#666' }}>오늘 다녀왔어요</span>
+                <span style={{ fontSize: 12, color: '#999' }}>
+                  {selectedVisits.length > 0 ? `방문 ${selectedVisits.length}회 · 👍 ${selectedUps} · 👎 ${selectedVisits.length - selectedUps}` : '아직 방문 기록 없음'}
+                </span>
+              </div>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button onClick={() => sendFeedback(selectedPlace, { verdict: 'up' })} style={{ flex: 1, padding: 8, border: '1px solid #e0e0e0', background: '#fff', borderRadius: 6, fontSize: 12, cursor: 'pointer' }}>👍 또 갈래요</button>
+                <button onClick={() => sendFeedback(selectedPlace, { verdict: 'down' })} style={{ flex: 1, padding: 8, border: '1px solid #e0e0e0', background: '#fff', borderRadius: 6, fontSize: 12, cursor: 'pointer' }}>👎 별로였어요</button>
+                <select
+                  value={myRating ?? ''}
+                  onChange={e => e.target.value && sendFeedback(selectedPlace, { score: parseInt(e.target.value) })}
+                  style={{ padding: '0 6px', border: '1px solid #e0e0e0', borderRadius: 6, fontSize: 12 }}
+                >
+                  <option value="">내 평점</option>
+                  {[5, 4, 3, 2, 1].map(n => <option key={n} value={n}>{'⭐'.repeat(n)}</option>)}
+                </select>
+              </div>
+            </div>
 
             {/* 댓글 섹션 */}
             <div style={{ marginBottom: 12 }}>
